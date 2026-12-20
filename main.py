@@ -25,7 +25,7 @@ from sprites import (
 )
 from entities import Player, FloatingText, Particle, DroppedItem
 from enemies import Boss
-from rooms import DungeonFloor
+from rooms import DungeonFloor, Room, ALL_PUZZLE_VARIANTS, ALL_MINIGAME_VARIANTS
 
 
 def _enable_windows_hidpi():
@@ -193,7 +193,7 @@ class HiDPICanvas(pygame.Surface):
         return super().blit(source, dest, area, special_flags)
 
 
-SAVE_FILE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "savegame.json")
+SAVE_FILE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "savegame_creator.json")
 
 
 class Game:
@@ -245,6 +245,9 @@ class Game:
         self.select_msg_timer = 0.0
 
         # Active run state
+        self.creator_mode = False
+        self.creator_god = False
+        self.creator_index = 0
         self.players = []
         self.current_level = 1
         self.floor = None
@@ -605,14 +608,14 @@ class Game:
         return False, ""
 
     def enter_room(self, room):
-        if room.room_type == "BOSS" and not self.floor.required_puzzles_cleared():
+        if room.room_type == "BOSS" and not self.creator_mode and not self.floor.required_puzzles_cleared():
             self.sound.play("error")
             self.select_msg = "Clear Puzzle Room first!"
             self.select_msg_timer = 1.6
             return
 
         # Block entering BOSS with a dead teammate if a Crystal, Vending Shop, or unvisited Mystery room is available!
-        if room.room_type == "BOSS" and any(p.downed for p in self.players):
+        if room.room_type == "BOSS" and not self.creator_mode and any(p.downed for p in self.players):
             alive_list = [p for p in self.players if p.alive]
             down_list = [p for p in self.players if p.downed]
             if alive_list and down_list:
@@ -702,6 +705,9 @@ class Game:
             ax, ay, aw, ah = ARENA_RECT
             self.floating_texts.append(FloatingText(ax + aw // 2, ay + 86, rev_msg, GOLD, 1.6))
             return
+        door = self.current_room.exit_rect.inflate(24, 48)
+        if not all(door.collidepoint(p.x, p.y) for p in self.players if p.alive):
+            return
         self.shop_mode = None
         if self.current_room.room_type == "BOSS":
             if self.current_level >= 5:
@@ -711,8 +717,8 @@ class Game:
                 self.sound.play("victory")
             else:
                 # Show dedicated Floor Cleared celebration screen before entering Next Level!
-                self.state = "LEVEL_CLEAR"
                 self.sound.play("victory")
+                self.load_level(self.current_level + 1)
         else:
             self.sound.play("menu_select")
             self.state = "FLOOR_MAP"
@@ -1017,6 +1023,54 @@ class Game:
             self._present_frame()
         pygame.quit()
 
+    def _creator_key(self, key):
+        if self.state not in ("FLOOR_MAP", "IN_ROOM") or not self.players:
+            return False
+        if key == pygame.K_F1:
+            self.creator_mode = not self.creator_mode
+            self.creator_god = self.creator_mode
+            for p in self.players:
+                p.creator_invulnerable = self.creator_god
+            return True
+        if not self.creator_mode:
+            return False
+        if key == pygame.K_F2:
+            self.creator_god = not self.creator_god
+            for p in self.players:
+                p.creator_invulnerable = self.creator_god
+        elif key == pygame.K_F3:
+            for p in self.players:
+                p.downed = False
+                p.hp, p.mp = p.max_hp, p.max_mp
+                p.coins += 100
+        elif key == pygame.K_F4:
+            self.used_puzzles = set()
+            self.load_level(self.current_level % 5 + 1)
+        elif key == pygame.K_F6:
+            self.enter_room(next(r for r in self.floor.rooms if r.room_type == "BOSS"))
+        elif key == pygame.K_F7:
+            if self.current_room and self.state == "IN_ROOM":
+                for e in list(self.current_room.enemies):
+                    if e.alive:
+                        e.take_damage(e.hp + 1, self.sound, self.floating_texts, self.particles, self.current_room.drops)
+        elif key == pygame.K_F8:
+            choices = [("PUZZLE", v) for v in ALL_PUZZLE_VARIANTS] + [("MINIGAME", v) for v in ALL_MINIGAME_VARIANTS]
+            kind, variant = choices[self.creator_index % len(choices)]
+            self.creator_index += 1
+            room = Room(len(self.floor.rooms), kind, self.current_level, revealed=True,
+                        puzzle_variant=variant if kind == "PUZZLE" else None,
+                        minigame_variant=variant if kind == "MINIGAME" else None)
+            self.floor.rooms.append(room)
+            self.enter_room(room)
+        elif key == pygame.K_F9:
+            self.shop_mode = None
+            self.current_room = None
+            self.state = "FLOOR_MAP"
+            self.sound.play_bgm("dungeon")
+        else:
+            return False
+        return True
+
     def handle_events(self):
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
@@ -1034,6 +1088,8 @@ class Game:
                 continue
 
             if event.type == pygame.KEYDOWN:
+                if self._creator_key(event.key):
+                    continue
                 # Fullscreen toggle (F11 or Alt+Enter)
                 if event.key == pygame.K_F11 or (
                     event.key == pygame.K_RETURN and (event.mod & pygame.KMOD_ALT)
@@ -1412,8 +1468,7 @@ class Game:
                 self._open_shop("VENDING", 0)
             elif room.merchant_pos:
                 self._open_shop("MERCHANT", 0)
-        elif key == pygame.K_SPACE and room.cleared:
-            self.leave_current_room()
+
 
     def _handle_mouse_click(self, pos):
         if self.show_settings_modal:
@@ -1540,9 +1595,7 @@ class Game:
 
             # Click interactables directly in room
             room = self.current_room
-            if room.cleared and room.exit_rect.collidepoint(pos):
-                self.leave_current_room()
-                return
+
             if room.vending_rect and room.vending_rect.collidepoint(pos):
                 self._open_shop("VENDING", 0)
                 return
@@ -1619,6 +1672,12 @@ class Game:
 
         room = self.current_room
         obstacles = room.get_solid_obstacles()
+
+        if self.creator_mode and self.creator_god:
+            for p in self.players:
+                p.creator_invulnerable = True
+                p.downed = False
+                p.hp, p.mp = p.max_hp, p.max_mp
 
         # Update timers first so Player.is_moving reflects this frame's movement cleanly!
         for p in self.players:
@@ -1764,6 +1823,12 @@ class Game:
             self.rooms_cleared_total += 1
             self.save_run_state(show_toast=False)
 
+        if room.cleared and any(p.alive for p in self.players):
+            door = room.exit_rect.inflate(24, 48)
+            if all(door.collidepoint(p.x,p.y) for p in self.players if p.alive) and not self._must_revive_before_leaving(room)[0]:
+                self.leave_current_room()
+                return
+
         # Update particles & floating texts
         for pt in self.particles:
             pt.update(dt)
@@ -1806,6 +1871,11 @@ class Game:
             self._draw_end_screen(victory=True)
         elif self.state == "GAME_OVER":
             self._draw_end_screen(victory=False)
+
+        if self.creator_mode and self.state in ("FLOOR_MAP", "IN_ROOM"):
+            label = self.font_sm.render("CREATOR MODE | F1 Off | F2 God " + ("ON" if self.creator_god else "OFF") + " | F3 Heal/Coins | F4 Floor | F6 Boss | F7 Kill | F8 Puzzle | F9 Map", True, (255, 220, 100))
+            pygame.draw.rect(self.screen, (25, 25, 30), (0, 0, SCREEN_W, 28))
+            self.screen.blit(label, (8, 3))
 
         # Quick Save toast notification pill
         if self.save_toast_timer > 0:
@@ -2439,7 +2509,7 @@ class Game:
             must_rev, _ = self._must_revive_before_leaving(room)
             ct = self.font_md.render("VENDING SHOP  •  [E / O / B] BUY", True, CYAN)
             self.screen.blit(ct, ct.get_rect(center=(cx, 52)))
-            sub_v = "ALLY DOWN! Buy Revive at Machine!" if must_rev else "Heal, Revive & Upgrade   •   [SPACE] Leave"
+            sub_v = "ALLY DOWN! Buy Revive at Machine!" if must_rev else "Heal, Revive & Upgrade   •   Walk to Exit"
             sh = self.font_xs.render(sub_v, True, RED if must_rev else GOLD)
             self.screen.blit(sh, sh.get_rect(center=(cx, 78)))
         elif room.cleared:
@@ -2450,7 +2520,7 @@ class Game:
                 sh = self.font_xs.render(rev_msg, True, GOLD)
                 self.screen.blit(sh, sh.get_rect(center=(cx, 78)))
             else:
-                ct = self.font_md.render("CLEAR!  [SPACE] NEXT", True, GREEN)
+                ct = self.font_md.render("CLEAR!  WALK TO EXIT", True, GREEN)
                 self.screen.blit(ct, ct.get_rect(center=(cx, 56)))
                 if room.shrine_pos and not room.shrine_used:
                     sh = self.font_xs.render("Touch Shrine [E/O] for Blessing", True, PURPLE)

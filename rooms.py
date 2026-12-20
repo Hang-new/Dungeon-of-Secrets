@@ -294,6 +294,24 @@ class Crate:
         self.x, self.y = nx, ny
         return moved
 
+    def push_from_player(self, p, arena_rect, other_crates, wall_rects=None):
+        # Use the actual movement direction, not the radial contact vector.
+        if not p.alive or not p.is_moving:
+            return False
+        dx, dy = self.x - p.x, self.y - p.y
+        fx, fy = p.dash_dir if p.dash_timer > 0 else p.facing
+        if abs(fx) >= abs(fy):
+            ux, uy = (1 if fx > 0 else -1), 0
+        else:
+            ux, uy = 0, (1 if fy > 0 else -1)
+        along = dx * ux + dy * uy
+        across = abs(dx * uy - dy * ux)
+        reach = p.radius + self.size * 0.56
+        if along <= 0 or along >= reach or across >= self.size / 2 + p.radius * 0.65:
+            return False
+        push = (reach - along) * 1.35
+        return self.push(ux * push, uy * push, arena_rect, other_crates, wall_rects)
+
     def draw(self, surface, on_target=False):
         r = self.rect
         img = get_dungeon_tile("crate", (self.size, self.size), keep_aspect=False)
@@ -1195,8 +1213,9 @@ class Room:
             self.puzzle_timer = 85.0
             rv_rect = pygame.Rect(cx - 175, ay, 72, ah)
             self.nd_rivers = [rv_rect]
+            self.custom_spawns = [(cx - 330, cy + 110), (cx - 260, cy + 110)]
             self.nd_bridges = [
-                {"rect": pygame.Rect(rv_rect.x - 4, cy - 148, rv_rect.w + 8, 82), "color": ORANGE, "active": True, "label": "Bridge A"},
+                {"rect": pygame.Rect(rv_rect.x - 4, cy - 148, rv_rect.w + 8, 82), "color": ORANGE, "active": False, "label": "Bridge A"},
                 {"rect": pygame.Rect(rv_rect.x - 4, cy + 66, rv_rect.w + 8, 82), "color": CYAN, "active": False, "label": "Bridge B"},
             ]
             gate_x = cx + 230
@@ -1377,9 +1396,12 @@ class Room:
         if self.room_type == "PUZZLE" and self.crates and not self.cleared:
             for c in self.crates:
                 c.reset()
+            if self.puzzle_variant == "RIVER_SWAP":
+                for br in self.nd_bridges:
+                    br["active"] = False
             sound.play("switch")
             ax, ay, aw, ah = ARENA_RECT
-            floating_texts.append(FloatingText(ax + aw // 2, ay + 72, "CRATES RESET!", CYAN))
+            floating_texts.append(FloatingText(ax + aw // 2, ay + 72, "BRIDGES & CRATES RESET!" if self.puzzle_variant == "RIVER_SWAP" else "CRATES RESET!", CYAN))
 
     def get_aimable_targets(self):
         """Return auto-aimable room targets (puzzle targets, pop-up moles, or arcane soccer ball)."""
@@ -1393,6 +1415,8 @@ class Room:
 
     def get_solid_obstacles(self):
         """Return list of pygame.Rect obstacles that block player movement/projectiles."""
+        if self.room_type == "PUZZLE" and self.puzzle_failed:
+            return []
         obs = list(self.wall_rects)
         if self.room_type == "PUZZLE" and not self.cleared:
             if self.puzzle_variant == "COOP_GATE":
@@ -1776,10 +1800,20 @@ class Room:
                 self.cleared = True
                 sound.play("error")
                 for p in players:
-                    if p.alive:
-                        p.hp = max(10.0, p.hp - 5.0)
+                    if p.alive and not getattr(p, "creator_invulnerable", False):
+                        p.hp = max(1.0, p.hp - p.max_hp * 0.2)
+                self.wall_rects.clear()
+                self.nd_rivers.clear()
+                self.nd_bridges.clear()
+                self.nd_hidden_traps.clear()
+                self.nd_hazards.clear()
+                self.traps.clear()
+                self.crates.clear()
+                self.ice_rect = None
+                for p in players:
+                    p.on_ice = False
                 ax, ay, aw, ah = ARENA_RECT
-                floating_texts.append(FloatingText(ax + aw // 2, ay + 95, "TIME UP! -5 HP", RED, 2.0))
+                floating_texts.append(FloatingText(ax + aw // 2, ay + 95, "TIME UP! -20% MAX HP — EXIT OPEN", RED, 3.0))
                 return
 
             self.puzzle_time_acc += dt
@@ -2265,13 +2299,7 @@ class Room:
             for p in players:
                 if not p.alive:
                     continue
-                dx = cr.x - p.x
-                dy = cr.y - p.y
-                dist = math.hypot(dx, dy)
-                min_d = p.radius + cr.size * 0.56
-                if 0.01 < dist < min_d:
-                    push = (min_d - dist) * 1.35
-                    cr.push((dx / dist) * push, (dy / dist) * push, ARENA_RECT, self.crates)
+                cr.push_from_player(p, ARENA_RECT, self.crates)
 
             # Magnetic auto-snap onto nearby empty target pad (within 46px)!
             for tx, ty in self.crate_targets:
@@ -2486,9 +2514,13 @@ class Room:
             self.nd_lit_colors.clear()
             for sw in self.nd_switches:
                 sw["activated"] = False
-            self.nd_preview_timer = 3.2
-            self.nd_feedback = f"Wrong ({chosen.upper()})! Watch the 3s color order preview again!"
-            self.nd_feedback_timer = 3.2
+            old_seq = self.nd_target_seq.copy()
+            random.shuffle(self.nd_target_seq)
+            if self.nd_target_seq == old_seq:
+                self.nd_target_seq = self.nd_target_seq[1:] + self.nd_target_seq[:1]
+            self.nd_preview_timer = 4.5
+            self.nd_feedback = f"Wrong ({chosen.upper()})! Memorize the NEW order!"
+            self.nd_feedback_timer = 4.5
 
     def _update_nd_tactical_puzzle(self, dt, players, sound, floating_texts, particles):
         ax, ay, aw, ah = ARENA_RECT
@@ -2550,13 +2582,7 @@ class Room:
             for p in players:
                 if not p.alive:
                     continue
-                dx = cr.x - p.x
-                dy = cr.y - p.y
-                dist = math.hypot(dx, dy)
-                min_d = p.radius + cr.size * 0.56
-                if 0.01 < dist < min_d:
-                    push = (min_d - dist) * 1.35
-                    cr.push((dx / dist) * push, (dy / dist) * push, ARENA_RECT, self.crates, wall_rects=obs)
+                cr.push_from_player(p, ARENA_RECT, self.crates, wall_rects=obs)
 
         # 4. Dynamic 1-Way / 2-Way Teleporters
         for tp in self.nd_teleporters:
@@ -2586,11 +2612,13 @@ class Room:
             )
             if sw["target"] == "toggle_bridges":
                 if pressed and not sw["down"] and sw.get("cd", 0.0) <= 0:
-                    for br in self.nd_bridges:
-                        br["active"] = not br["active"]
+                    # First press deploys A; later presses alternate A/B.
+                    next_idx = 1 if self.nd_bridges[0]["active"] else 0
+                    for idx, br in enumerate(self.nd_bridges):
+                        br["active"] = idx == next_idx
                     sw["cd"] = 0.45
                     sound.play("switch")
-                    floating_texts.append(FloatingText(sw["rect"].centerx, sw["rect"].top - 16, "BRIDGES SWAPPED!", ORANGE, 0.8))
+                    floating_texts.append(FloatingText(sw["rect"].centerx, sw["rect"].top - 16, f"BRIDGE {'AB'[next_idx]} OPEN!", ORANGE, 0.8))
                 sw["down"] = pressed
                 sw["activated"] = pressed
             elif sw["hold"]:

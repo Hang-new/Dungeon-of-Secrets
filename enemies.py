@@ -338,163 +338,74 @@ class Enemy:
 
 
 class Boss(Enemy):
-    """Unique Level Boss (Levels 1-5) with Phase 2 Enraged patterns under 50% HP."""
-
+    CONFIG = {1: ({'hp': 320, 'atk': 11, 'speed': 1.65, 'atk_cd': 1650, 'windup': 500, 'summon_cd': 18000, 'max_minions': 2}, 'Goblin Chieftain'), 2: ({'hp': 520, 'atk': 15, 'speed': 1.8, 'atk_cd': 1450, 'windup': 440, 'summon_cd': 16000, 'max_minions': 2}, 'Skeleton Captain'), 3: ({'hp': 760, 'atk': 19, 'speed': 1.9, 'atk_cd': 1300, 'windup': 400, 'summon_cd': 14000, 'max_minions': 3}, 'Toxic Slime King'), 4: ({'hp': 1080, 'atk': 24, 'speed': 2.0, 'atk_cd': 1200, 'windup': 380, 'summon_cd': 13000, 'max_minions': 3}, 'Inferno Warden'), 5: ({'hp': 1480, 'atk': 29, 'speed': 2.1, 'atk_cd': 1100, 'windup': 340, 'summon_cd': 12000, 'max_minions': 4}, 'Dungeon Shadow Lord')}
     def __init__(self, x, y, level):
-        super().__init__(x, y, kind="boss", level=level)
-        cfg = LEVEL_CONFIGS[level]
-        self.is_boss = True
-        self.name = cfg["boss_name"]
-        self.max_hp = cfg["boss_hp"]
-        self.hp = float(self.max_hp)
-        self.atk = cfg["boss_atk"]
-        self.radius = 40 if level < 5 else 46
-        self.speed = 104 + level * 11
-        self.detect_range = 1200
-        self.attack_range = 82
-        self.attack_cd_max = max(0.75, 1.22 - level * 0.08)
-        self.special_cd = 1.35
-        self.phase = 1
-        self.armor = 2 + level * 2
-        self.phase_shield_timer = 0.0
-        self.coin_drop = 10 + level * 3
+        super().__init__(x,y,kind="boss",level=level)
+        cfg,self.name=self.CONFIG[level]
+        self.is_boss=True
+        self.max_hp=cfg['hp']; self.hp=float(self.max_hp); self.atk=cfg['atk']
+        self.radius=40 if level<5 else 46
+        self.speed=cfg['speed']*60
+        self.attack_cd_max=cfg['atk_cd']/1000
+        self.attack_cd=self.attack_cd_max
+        self.windup_duration=cfg['windup']/1000
+        self.windup=0.; self.pattern=0; self.phase=1
+        self.summon_cd=cfg['summon_cd']/1000; self.summon_timer=self.summon_cd
+        self.max_minions=cfg['max_minions']; self.summoned=[]
+        self.slam_target=None; self.slam_timer=0.; self.elapsed=0.; self.attack_anim=0.
+        self.coin_drop=10+level*3
 
-    def take_damage(self, amount, sound, floating_texts, particles, drops, is_crit=False):
-        if not self.alive:
-            return
-        if self.phase_shield_timer > 0:
-            floating_texts.append(FloatingText(self.x, self.y - self.radius - 12, "ENRAGING!", PURPLE, 0.45))
-            return
-        mult = 0.85 if self.phase == 2 else 1.0
-        mitigated = max(4, int(round((amount - self.armor) * mult)))
-        super().take_damage(mitigated, sound, floating_texts, particles, drops, is_crit=is_crit)
+    def _shots(self, projectiles, aim, angles, speed, damage, color, radius=7):
+        for deg in angles:
+            a=aim+math.radians(deg)
+            projectiles.append(Projectile(self.x,self.y,math.cos(a)*speed*60,math.sin(a)*speed*60,damage,"enemy",color,radius=radius,life=2.5))
 
     def update(self, dt, players, projectiles, area_effects, arena_rect, sound, floating_texts, minions=None, obstacles=None):
-        if not self.alive:
+        if not self.alive: return
+        self.elapsed+=dt; self.hurt_flash=max(0,self.hurt_flash-dt); self.taunt_timer=max(0,self.taunt_timer-dt)
+        self.attack_anim=max(0,self.attack_anim-dt)
+        self.phase=2 if self.hp<self.max_hp*.5 else 1
+        target=self._select_target(players)
+        if target is None: return
+        dx,dy=target.x-self.x,target.y-self.y; dist=math.hypot(dx,dy); aim=math.atan2(dy,dx)
+        self.facing=(math.cos(aim),math.sin(aim))
+        if self.slam_target is not None:
+            self.slam_timer-=dt
+            if self.slam_timer<=0:
+                lx,ly=self.slam_target; self._move_by(lx-self.x,ly-self.y,arena_rect,None)
+                for player in players:
+                    if player.alive and math.hypot(player.x-self.x,player.y-self.y)<=120:
+                        player.take_damage(self.atk+4+self.level,sound,floating_texts)
+                self._shots(projectiles,aim,range(0,360,45),4.2,max(5,int(self.atk*.65)),ORANGE)
+                self.slam_target=None; self.attack_cd=self.attack_cd_max
             return
-        self.hurt_flash = max(0.0, self.hurt_flash - dt)
-        self.attack_cd = max(0.0, self.attack_cd - dt)
-        self.special_cd = max(0.0, self.special_cd - dt)
-        self.taunt_timer = max(0.0, self.taunt_timer - dt)
-        self.phase_shield_timer = max(0.0, self.phase_shield_timer - dt)
-        if abs(self.kb_vx) > 1.0 or abs(self.kb_vy) > 1.0:
-            self._move_by(self.kb_vx * dt, self.kb_vy * dt, arena_rect, obstacles)
-            decay = max(0.0, 1.0 - 11.0 * dt)
-            self.kb_vx *= decay
-            self.kb_vy *= decay
-
-        # Phase 2 transition below 50% HP (Proposal Section 9)
-        if self.phase == 1 and self.hp <= self.max_hp * 0.5:
-            self.phase = 2
-            self.speed *= 1.26
-            self.attack_cd_max *= 0.78
-            self.phase_shield_timer = 0.55
-            self.special_cd = 0.2
-            sound.play("boss_roar")
-            floating_texts.append(FloatingText(self.x, self.y - 62, "BOSS ENRAGED! PHASE 2!", RED, 1.8))
-
-        target = self._select_target(players)
-        if not target:
-            return
-
-        dx = target.x - self.x
-        dy = target.y - self.y
-        dist = math.hypot(dx, dy)
-        if dist > 0.01:
-            self.facing = (dx / dist, dy / dist)
-
-        # Move toward target (stay slightly back when casting ranged specials)
-        if dist > self.attack_range:
-            self._move_by(self.facing[0] * self.speed * dt, self.facing[1] * self.speed * dt, arena_rect, obstacles)
-        elif self.attack_cd <= 0:
-            target.take_damage(self.atk, sound, floating_texts)
-            self.attack_cd = self.attack_cd_max
-
-        # Special attack patterns per boss & phase
-        if self.special_cd <= 0:
-            self._cast_special(players, target, projectiles, area_effects, sound, floating_texts, minions)
-            self.special_cd = 1.85 if self.phase == 2 else 2.75
-
-    def _cast_special(self, players, target, projectiles, area_effects, sound, floating_texts, minions):
-        fx, fy = self.facing
-        base_ang = math.atan2(fy, fx)
-
-        if self.level == 1:
-            # Stone Golem: Radial boulder burst + shockwave slam in Phase 2
-            count = 8 if self.phase == 2 else 5
-            for i in range(count):
-                ang = base_ang + (math.tau * i / count)
-                projectiles.append(Projectile(
-                    self.x, self.y, math.cos(ang) * 230, math.sin(ang) * 230,
-                    self.atk, "enemy", CYAN, radius=8, life=2.2
-                ))
-            if self.phase == 2:
-                area_effects.append(AreaEffect(
-                    self.x, self.y, 120, int(self.atk * 1.2), "enemy", CYAN, duration=0.35, delay=0.48
-                ))
-
-        elif self.level == 2:
-            # Crypt Warden: Bone fan barrage + targeted soul ring
-            spread = [-0.4, -0.2, 0.0, 0.2, 0.4] if self.phase == 2 else [-0.25, 0.0, 0.25]
-            for off in spread:
-                ang = base_ang + off
-                projectiles.append(Projectile(
-                    self.x, self.y, math.cos(ang) * 290, math.sin(ang) * 290,
-                    self.atk, "enemy", GREEN, radius=7, life=2.0, style="bone"
-                ))
-            area_effects.append(AreaEffect(
-                target.x, target.y, 75, int(self.atk * 1.15), "enemy", PURPLE, duration=0.30, delay=0.52
-            ))
-
-        elif self.level == 3:
-            # Venom Spider Queen: Poison nova + occasional spider/goblin minion
-            count = 10 if self.phase == 2 else 6
-            for i in range(count):
-                ang = base_ang + (math.tau * i / count)
-                projectiles.append(Projectile(
-                    self.x, self.y, math.cos(ang) * 250, math.sin(ang) * 250,
-                    self.atk, "enemy", (152, 245, 76), radius=7, life=2.2
-                ))
-            if minions is not None and len([m for m in minions if m.alive]) < 3:
-                minions.append(Enemy(self.x + random.randint(-70, 70), self.y + random.randint(-50, 50), "goblin", level=2))
-
-        elif self.level == 4:
-            # Abyssal Warlord: Flame ring + dual targeted eruptions
-            count = 12 if self.phase == 2 else 8
-            for i in range(count):
-                ang = base_ang + (math.tau * i / count)
-                projectiles.append(Projectile(
-                    self.x, self.y, math.cos(ang) * 270, math.sin(ang) * 270,
-                    self.atk, "enemy", ORANGE, radius=8, life=2.2, style="fireball"
-                ))
-            for p in players:
-                if p.alive:
-                    area_effects.append(AreaEffect(
-                        p.x, p.y, 82, int(self.atk * 1.25), "enemy", RED, duration=0.35, delay=0.52
-                    ))
-
+        radial=1 if dist>260 else (-.6 if dist<140 else 0)
+        sign=.65 if int(self.elapsed/1.8)%2==0 else -.65
+        fx,fy=self.facing; vx,vy=fx*radial-fy*sign,fy*radial+fx*sign
+        norm=math.hypot(vx,vy) or 1; speed=self.speed*(1.22 if self.phase==2 else 1)
+        self._move_by(vx/norm*speed*dt,vy/norm*speed*dt,arena_rect,obstacles)
+        self.summon_timer-=dt; self.summoned=[e for e in self.summoned if e.alive]
+        if minions is not None and self.summon_timer<=0 and len(self.summoned)<self.max_minions:
+            ax,ay,aw,ah=arena_rect
+            e=Enemy(random.randint(ax+100,ax+aw-100),random.randint(ay+100,ay+ah-100),random.choice(['goblin','skeleton']),level=self.level)
+            e.max_hp=max(30,int(e.max_hp*.55)); e.hp=e.max_hp; e.atk=max(5,int(e.atk*.75))
+            minions.append(e); self.summoned.append(e); self.summon_timer=self.summon_cd
+        if self.windup>0:
+            self.windup-=dt
+            if self.windup>0: return
+            self.windup=0; self.attack_cd=self.attack_cd_max; self.attack_anim=.18
+            self.pattern=(self.pattern+1)%4
+            if self.pattern==1: self._shots(projectiles,aim,(-30,-15,0,15,30),4.8+self.level*.3,self.atk,ORANGE)
+            elif self.pattern==2:
+                for player in players:
+                    if player.alive: self._shots(projectiles,math.atan2(player.y-self.y,player.x-self.x),(0,),5.4+self.level*.35,self.atk,RED,8)
+            elif self.pattern==3: self.slam_target=(target.x,target.y); self.slam_timer=.95
+            else: self._shots(projectiles,aim,range(0,360,45),(4.4 if self.phase==2 else 3.8)+self.level*.25,max(5,int(self.atk*.7)),GOLD)
         else:
-            # Level 5 Final Boss: Shadow Dragon Overlord (breath cone + shadow meteor rain!)
-            sound.play("boss_roar")
-            spread = [-0.55, -0.35, -0.18, 0.0, 0.18, 0.35, 0.55] if self.phase == 2 else [-0.35, -0.17, 0.0, 0.17, 0.35]
-            for off in spread:
-                ang = base_ang + off
-                projectiles.append(Projectile(
-                    self.x, self.y, math.cos(ang) * 320, math.sin(ang) * 320,
-                    self.atk, "enemy", PURPLE, radius=9, life=2.3, style="fireball"
-                ))
-            # Shadow meteors targeting players
-            drops = 3 if self.phase == 2 else 2
-            alive_ps = [p for p in players if p.alive]
-            for i in range(drops):
-                if alive_ps:
-                    pt = alive_ps[i % len(alive_ps)]
-                    ox = random.randint(-55, 55) if i >= len(alive_ps) else 0
-                    oy = random.randint(-55, 55) if i >= len(alive_ps) else 0
-                    area_effects.append(AreaEffect(
-                        pt.x + ox, pt.y + oy, 90, int(self.atk * 1.3), "enemy", PURPLE, duration=0.36, delay=0.55
-                    ))
+            self.attack_cd-=dt
+            if self.attack_cd<=0: self.windup=self.windup_duration
 
-    def draw(self, surface, time_sec):
-        if self.alive:
-            draw_boss_figure(surface, self, time_sec)
+    def draw(self,surface,time_sec):
+        if not self.alive: return
+        from sprites import draw_new_boss_sprite
+        draw_new_boss_sprite(surface,self,time_sec)

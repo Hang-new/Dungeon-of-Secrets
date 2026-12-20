@@ -1,0 +1,12 @@
+TEST BUILD ONLY - Start main.py as usual, select two heroes, then press F1 on the floor map or in a room.
+F1 toggle creator mode (god mode initially on)
+F2 toggle invulnerability and HP/MP refill
+F3 revive/heal both players and add 100 coins each
+F4 cycle floors 1-5
+F6 enter current floor boss directly
+F7 defeat current enemies
+F8 cycle all 12 puzzle variants and 4 minigames
+F9 return to floor map
+Normal door progression remains unchanged. F4/F9 are test-only shortcuts.
+Separate savegame_creator.json; do not use this build for the presentation.
+Syntax checked; interactive gameplay not tested.

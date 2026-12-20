@@ -546,6 +546,8 @@ class Player:
                 self.x = min(ax + aw - self.radius, self.x + 120 * dt)
 
     def take_damage(self, raw_damage, sound, floating_texts, ignore_invuln=False):
+        if getattr(self, "creator_invulnerable", False):
+            return 0
         if self.downed:
             return 0
         if self.invuln_timer > 0 and not ignore_invuln:

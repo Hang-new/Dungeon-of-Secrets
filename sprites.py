@@ -221,6 +221,21 @@ def _auto_crop_alpha(surface, min_alpha=16):
 
 def _extract_stage10_item(tile_name):
     """Extract a 10-color light bulb or switch sprite from stage10_bulbs_switches.png."""
+    if tile_name.startswith("sw_"):
+        ck = tile_name.split("_")[1]
+        if ck in STAGE10_COLOR_RGB:
+            surf = pygame.Surface((64, 64), pygame.SRCALPHA)
+            rgb = STAGE10_COLOR_RGB[ck]
+            dark = tuple(int(v * .55) for v in rgb)
+            light = tuple(min(255, int(v * .65 + 90)) for v in rgb)
+            pygame.draw.rect(surf, (70, 74, 85), (2, 2, 60, 60), border_radius=7)
+            pygame.draw.rect(surf, (145, 150, 160), (2, 2, 60, 60), 3, border_radius=7)
+            y = 13 if tile_name.endswith("_pressed") else 6
+            pygame.draw.rect(surf, dark, (8, y+4, 48, 48-y), border_radius=7)
+            pygame.draw.rect(surf, rgb, (8, y, 48, 42-y//2), border_radius=7)
+            pygame.draw.rect(surf, light, (10, y+2, 44, 38-y//2), 2, border_radius=6)
+            pygame.draw.polygon(surf, light, [(32,y+9),(43,y+19),(32,y+29),(21,y+19)])
+            return surf
     parts = tile_name.split("_")
     if len(parts) < 2:
         return None
@@ -270,7 +285,7 @@ def _extract_stage10_item(tile_name):
 def get_dungeon_tile(tile_name, size=(48, 48), keep_aspect=False):
     """Extract, clean, and cache a pixel-art dungeon tile or mechanism prop."""
     if tile_name.startswith("bulb_") or (
-        tile_name.startswith("sw_") and tile_name not in DUNGEON_ATLAS
+        tile_name.startswith("sw_") and tile_name.split("_")[1] in STAGE10_COLOR_RGB
     ):
         keep_aspect = True
     cache_key = (tile_name, size, keep_aspect)
@@ -281,7 +296,7 @@ def get_dungeon_tile(tile_name, size=(48, 48), keep_aspect=False):
     if raw_cropped is None and tile_name not in _TILE_RAW_CACHE:
         spec = None
         if tile_name.startswith("bulb_") or (
-            tile_name.startswith("sw_") and tile_name not in DUNGEON_ATLAS
+            tile_name.startswith("sw_") and tile_name.split("_")[1] in STAGE10_COLOR_RGB
         ):
             raw_cropped = _extract_stage10_item(tile_name)
             _TILE_RAW_CACHE[tile_name] = raw_cropped
@@ -1046,42 +1061,22 @@ def _build_static_room_bg(arena_rect, level, room_type):
 
 def draw_dungeon_background(surface, arena_rect, level, room_type, time_sec):
     """Blit cached high-detail stone room + soft feathered flickering wall sconces."""
-    key = (arena_rect, level, room_type)
-    static_bg = _ROOM_BG_CACHE.get(key)
-    if static_bg is None:
-        static_bg = _build_static_room_bg(arena_rect, level, room_type)
-        _ROOM_BG_CACHE[key] = static_bg
-    surface.blit(static_bg, (0, 0))
-
+    key = (arena_rect, level, room_type, "new_floor")
+    bg = _ROOM_BG_CACHE.get(key)
     ax, ay, aw, ah = arena_rect
-    _, _, _, _, _, glow_rgb = _BIOME_PALETTES.get(level, _BIOME_PALETTES[1])
-
-    glow_base = _TORCH_GLOW_CACHE.get(level)
-    if glow_base is None:
-        glow_base = _make_radial_glow(74, glow_rgb, peak_alpha=52)
-        _TORCH_GLOW_CACHE[level] = glow_base
-
-    # 6 Wall Sconce Braziers (4 corners + 2 mid-walls) with soft feathered warm candlelight
-    sconces = [
-        (ax + 16, ay + 16),
-        (ax + aw - 16, ay + 16),
-        (ax + 16, ay + ah - 16),
-        (ax + aw - 16, ay + ah - 16),
-        (ax + 8, ay + ah // 2),
-        (ax + aw - 8, ay + ah // 2),
-    ]
-    gw = glow_base.get_width() // 2
-    for idx, (tx, ty) in enumerate(sconces):
-        flicker = math.sin(time_sec * 10.5 + idx * 1.9) * 2.5 + math.cos(time_sec * 16.0 + idx) * 1.5
-        surface.blit(glow_base, (tx - gw, ty - gw))
-
-        # Iron sconce bowl + dancing dual-tone flame
-        pygame.draw.circle(surface, (46, 38, 36), (tx, ty), 7)
-        pygame.draw.circle(surface, (118, 92, 64), (tx, ty), 7, 1)
-        flame_y = ty - 2 - int(abs(flicker) * 0.3)
-        flame_col = CYAN if level == 2 else (PURPLE if level == 5 else ORANGE)
-        pygame.draw.circle(surface, flame_col, (tx, flame_y), max(4, int(5 + flicker * 0.25)))
-        pygame.draw.circle(surface, (255, 244, 190), (tx, flame_y - 1), 2)
+    if bg is None:
+        bg=pygame.Surface((ax*2+aw,ay+ah+60)); bg.fill((10,12,18))
+        t1=get_dungeon_tile("floor_1",(48,48)); t2=get_dungeon_tile("floor_2",(48,48)) or t1; tm=get_dungeon_tile("floor_moss",(48,48)) or t1
+        rng=random.Random(level*100+sum(map(ord,room_type)))
+        if t1 is not None:
+            bg.set_clip(pygame.Rect(ax,ay,aw,ah))
+            for y in range(ay,ay+ah,48):
+                for x in range(ax,ax+aw,48):
+                    r=rng.random(); bg.blit(tm if r<.18 else t2 if r<.55 else t1,(x,y))
+            bg.set_clip(None)
+        shade=pygame.Surface((aw,ah),pygame.SRCALPHA); shade.fill((10,12,18,85)); bg.blit(shade,(ax,ay))
+        _ROOM_BG_CACHE[key]=bg
+    surface.blit(bg,(0,0))
 
 
 def draw_character_figure(surface, cx, cy, class_name, facing=(1, 0), walk_phase=0.0,
@@ -2034,3 +2029,21 @@ def draw_shrine_altar(surface, cx, cy, used, time_sec):
         surface.blit(glow, (cx - 38, cy - 40 + bob))
     pygame.draw.polygon(surface, gem_col, pts)
     pygame.draw.polygon(surface, WHITE if not used else GRAY, pts, 2)
+
+
+_NEW_BOSS_FRAMES={}
+def draw_new_boss_sprite(surface,boss,time_sec):
+    if boss.level not in _NEW_BOSS_FRAMES:
+        sheet=_load_sheet_image(f"boss_{boss.level}_sheet")
+        if sheet is None:
+            draw_boss_figure(surface,boss,time_sec); return
+        w,h=sheet.get_size(); fw=w//8
+        _NEW_BOSS_FRAMES[boss.level]=[pygame.transform.smoothscale(sheet.subsurface((i*fw,0,fw,h)),(112,112)) for i in range(8)]
+    frames=_NEW_BOSS_FRAMES[boss.level]
+    if boss.slam_target is not None:
+        pygame.draw.circle(surface,RED,tuple(map(int,boss.slam_target)),120,4)
+        pygame.draw.circle(surface,GOLD,tuple(map(int,boss.slam_target)),max(10,int(120*(1-boss.slam_timer/.95))),2)
+    i=7 if boss.hurt_flash>0 else 6 if boss.slam_target is not None else 4 if boss.windup>0 else 5 if boss.attack_anim>0 else 2+int(time_sec*7)%2
+    img=frames[i]
+    if boss.facing[0]<0: img=pygame.transform.flip(img,True,False)
+    surface.blit(img,img.get_rect(midbottom=(int(boss.x),int(boss.y+boss.radius+6))))
